@@ -28,7 +28,18 @@ def get_cached_url(short_code: str) -> dict[str, Any] | None:
     if not cached:
         return None
 
-    return json.loads(cached)
+    try:
+        data = json.loads(cached)
+        if not isinstance(data, dict):
+            return None
+        required = {"id": int, "short_code": str, "original_url": str, "created_at": str, "is_active": bool}
+        if not all(key in data and isinstance(data[key], kind) for key, kind in required.items()):
+            return None
+        if data["short_code"] != short_code or not data["is_active"]:
+            return None
+        return data
+    except (ValueError, TypeError):
+        return None
 
 
 def set_cached_url(short_code: str, url_data: dict[str, Any]) -> None:

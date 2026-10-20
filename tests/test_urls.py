@@ -1,5 +1,8 @@
 import os
 
+import pytest
+from redis.exceptions import RedisError
+
 os.environ["DATABASE_URL"] = "sqlite+pysqlite:///:memory:"
 os.environ["REDIS_URL"] = "redis://localhost:6379/15"
 os.environ["BASE_URL"] = "http://testserver"
@@ -13,6 +16,7 @@ from app.db.base import Base
 from app.db.session import get_db
 from app.main import app
 from app.models import ClickEvent, ShortURL
+from app.services import cache
 
 
 test_engine = create_engine(
@@ -93,3 +97,44 @@ def test_missing_short_code_returns_404():
     response = client.get("/missing123", follow_redirects=False)
 
     assert response.status_code == 404
+
+
+@pytest.fixture(autouse=True)
+def isolate_redis(monkeypatch):
+    def unavailable():
+        raise RedisError("Test cache offline")
+    monkeypatch.setattr(cache, "get_redis_client", unavailable)
+
+
+def test_invalid_url_is_rejected():
+    response = client.post("/api/urls", json={"original_url": "not-a-url"})
+    assert response.status_code == 422
+
+
+def test_redirect_survives_redis_failure():
+    created = client.post("/api/urls", json={"original_url": "https://example.com/offline-cache"}).json()
+    response = client.get(f"/{created['short_code']}", follow_redirects=False)
+    assert response.status_code == 307
+    assert response.headers["location"].startswith("https://example.com/offline-cache")
+
+
+@pytest.mark.parametrize("payload", ["not json", "[]", '{"id": 1}', '{"id": "wrong-type"}'])
+def test_corrupt_cache_falls_back_to_database(monkeypatch, payload):
+    from types import SimpleNamespace
+    created = client.post("/api/urls", json={"original_url": "https://example.com/corrupt-cache"}).json()
+    monkeypatch.setattr(cache, "get_redis_client", lambda: SimpleNamespace(get=lambda key: payload, setex=lambda *args: None))
+    response = client.get(f"/{created['short_code']}", follow_redirects=False)
+    assert response.status_code == 307
+    assert response.headers["location"].startswith("https://example.com/corrupt-cache")
+
+
+def test_cached_redirect_records_analytics(monkeypatch):
+    import json
+    from types import SimpleNamespace
+    created = client.post("/api/urls", json={"original_url": "https://example.com/cached"}).json()
+    cached = {"id": created["id"], "short_code": created["short_code"], "original_url": created["original_url"], "created_at": created["created_at"], "is_active": True}
+    monkeypatch.setattr(cache, "get_redis_client", lambda: SimpleNamespace(get=lambda key: json.dumps(cached)))
+    response = client.get(f"/{created['short_code']}", follow_redirects=False)
+    assert response.status_code == 307
+    stats = client.get(f"/api/urls/{created['short_code']}/stats").json()
+    assert stats["click_count"] == 1
