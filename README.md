@@ -46,3 +46,7 @@ See [deployment notes](docs/deployment-proof.md), [AWS setup](docs/aws-deploymen
 ## Limitations
 
 The service does not implement rate limiting, user authentication, or database migrations. It is a development project rather than a production URL service.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
